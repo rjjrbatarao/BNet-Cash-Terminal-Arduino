@@ -1,9 +1,44 @@
-#include <Keyboard.h>
+// ---- USB keyboard backend ----
+// Leonardo / Micro / Pro Micro (AVR) and Pico (RP2040): the Arduino Keyboard library.
+// ESP32-S2 / ESP32-S3: native USB HID through TinyUSB (arduino-esp32 core). The
+// USBHIDKeyboard class exposes the same write()/print()/KEY_RETURN API, so every
+// Keyboard.* call site below is unchanged.
+//
+// Required board settings for ESP32 (Arduino IDE Tools menu / arduino-cli FQBN):
+//   S3 : USB Mode = "USB-OTG (TinyUSB)"   (REQUIRED - Hardware CDC/JTAG has no HID)
+//   S2 : always TinyUSB (no USB Mode setting exists)
+//   Both: "USB CDC On Boot = Enabled" puts Serial (L/U/x/i commands + logs) on the
+//         same USB cable as the keyboard. Disabled = Serial on UART0 (GPIO43/44).
+#if defined(ARDUINO_ARCH_ESP32)
+  #include "sdkconfig.h"
+  #if !defined(CONFIG_IDF_TARGET_ESP32S2) && !defined(CONFIG_IDF_TARGET_ESP32S3)
+    #error "BNet: this ESP32 chip has no native USB HID. Use an ESP32-S2 or ESP32-S3 board."
+  #endif
+  #if defined(ARDUINO_USB_MODE) && ARDUINO_USB_MODE
+    #error "BNet: set USB Mode to USB-OTG (TinyUSB). Hardware CDC/JTAG mode has no HID keyboard."
+  #endif
+  #if !defined(CONFIG_TINYUSB_HID_ENABLED) || !CONFIG_TINYUSB_HID_ENABLED
+    #error "BNet: TinyUSB HID is disabled in this core build. Use the official arduino-esp32 core."
+  #endif
+  #include "esp_attr.h"      // IRAM_ATTR / RTC_NOINIT_ATTR
+  #include "esp_system.h"    // esp_reset_reason()
+  #include "USB.h"
+  #include "USBHIDKeyboard.h"
+  USBHIDKeyboard Keyboard;               // native USB HID keyboard (TinyUSB)
+  #define BNET_ISR IRAM_ATTR             // ISR code must stay in RAM (flash cache can stall)
+  #define BNET_INLINE                    // 'inline' + IRAM_ATTR misplaces Xtensa literal pools
+  RTC_NOINIT_ATTR uint32_t bnetBootMagic; // RTC memory: survives any reset, lost only on power-off
+#else
+  #include <Keyboard.h>
+  #define BNET_ISR
+  #define BNET_INLINE inline
+#endif
 #if defined(ARDUINO_ARCH_RP2040)
   #include "hardware/watchdog.h"   // scratch registers survive a reset (cleared only on full power-on)
 #endif
 
-// Portable fast pin read: Pico SDK on RP2040, standard Arduino elsewhere (Leonardo/AVR)
+// Portable fast pin read: Pico SDK on RP2040, standard Arduino elsewhere.
+// On ESP32 digitalRead() is IRAM-resident and safe to call from an ISR.
 #if defined(ARDUINO_ARCH_RP2040)
   #define readPin(p) gpio_get(p)
 #else
@@ -14,8 +49,12 @@
 //  COIN ACCEPTOR + BILL ACCEPTOR
 //  Split from the Coin + Bill + Changer sketch (hopper removed).
 // =====================================================================
-// Works on any board with native USB keyboard support (Leonardo, Micro, Pro Micro, Pico, ...).
-// Check your board's logic level: Pico = 3.3V ONLY, Leonardo = 5V.
+// Works on any board with native USB keyboard support:
+//   Leonardo, Micro, Pro Micro (AVR), Pico (RP2040), ESP32-S2, ESP32-S3.
+// Check your board's logic level: Pico / ESP32-S2 / ESP32-S3 = 3.3V ONLY, Leonardo = 5V.
+// ESP32-S2/S3: pins 1-4 below are plain GPIOs (same numbers as the Pico wiring) and all
+// four support hardware interrupts. GPIO 19/20 are the USB D-/D+ pair - never wire them
+// to an acceptor. GPIO 26-32 are the SPI flash; avoid them too.
 //
 // Leonardo only has external interrupts on pins 0,1,2,3,7. If billPin has none,
 // it is read by a 1 kHz timer poll instead (automatic, see below).
@@ -109,7 +148,7 @@ const uint8_t LOG_SIZE = 32;
 volatile Event logBuf[LOG_SIZE];
 volatile uint8_t logHead = 0, logTail = 0;
 
-void logEvent(uint8_t type, unsigned long widthUs) {
+void BNET_ISR logEvent(uint8_t type, unsigned long widthUs) {
   uint8_t next = (logHead + 1) % LOG_SIZE;
   if (next == logTail) return;
   logBuf[logHead].type = type;
@@ -120,7 +159,9 @@ void logEvent(uint8_t type, unsigned long widthUs) {
 
 // Called from the ISR when an anti-static condition is detected.
 // Does NOT depend on DEBUG, the log buffer, or the serial port.
-inline void queueStaticAlert() {
+// BNET_INLINE is 'inline' on AVR/Pico but empty on ESP32: an inline IRAM_ATTR
+// function makes the Xtensa linker place its literal pool out of l32r range.
+BNET_INLINE void BNET_ISR queueStaticAlert() {
   unsigned long now = millis();
   if (now - lastStaticQueueMs < STATIC_COALESCE_MS) return;   // same spark, already queued
   lastStaticQueueMs = now;
@@ -234,7 +275,7 @@ void applyLockState() {
 }
 
 // ---- Coin ISR: fires on both edges. Pulse = LOW period; width checked on RISING. ----
-void coinISR() {
+void BNET_ISR coinISR() {
   unsigned long nowUs = micros();
   bool level = readPin(coinPin);
   isrCalls++;
@@ -274,7 +315,7 @@ void coinISR() {
 }
 
 // ---- Bill ISR: debounced, counts every valid pulse (even while locked) ----
-void billISR() {
+void BNET_ISR billISR() {
   unsigned long nowUs = micros();
   if (nowUs - billLastEdgeUs < billDebounceUs) return;   // bounce / glitch
   bool level = readPin(billPin);
@@ -360,6 +401,10 @@ void handleSerial() {
   }
 }
 
+// ESP32-S2/S3: every GPIO supports interrupts, so both acceptors always use real ISRs.
+// The GPIO ISR is registered on the same core that runs setup()/loop(), so the
+// noInterrupts()/interrupts() critical sections in loop() protect the shared counters
+// exactly as they do on AVR/Pico.
 void attachInput(int pin, void (*isr)(), bool &polled) {
   if (digitalPinToInterrupt(pin) != NOT_AN_INTERRUPT) {
     attachInterrupt(digitalPinToInterrupt(pin), isr, CHANGE);   // CHANGE used directly: its type differs per core (int on AVR, PinStatus on Pico)
@@ -375,11 +420,23 @@ void setup() {
     const uint32_t BOOT_MAGIC = 0xA5C0FFEE;
     if (watchdog_hw->scratch[0] == BOOT_MAGIC) abnormalBoot = true;
     watchdog_hw->scratch[0] = BOOT_MAGIC;
+  #elif defined(ARDUINO_ARCH_ESP32)
+    // Same trick on ESP32-S2/S3: RTC_NOINIT memory survives every reset (including a
+    // brownout caused by an ESD hit) and is only lost on a full power cycle. If the magic
+    // is still here, the chip restarted without losing power -> flag it like the Pico does.
+    const uint32_t BOOT_MAGIC = 0xA5C0FFEE;
+    if (bnetBootMagic == BOOT_MAGIC) abnormalBoot = true;
+    bnetBootMagic = BOOT_MAGIC;
   #endif
   Serial.begin(115200);
   Keyboard.begin();
-  pinMode(LED_BUILTIN, OUTPUT);
-  digitalWrite(LED_BUILTIN, HIGH);
+  #if defined(ARDUINO_ARCH_ESP32)
+    USB.begin();                       // start the TinyUSB stack (HID keyboard + CDC serial)
+  #endif
+  #ifdef LED_BUILTIN
+    pinMode(LED_BUILTIN, OUTPUT);      // S2/S3 devkits: onboard RGB LED (handled by the core)
+    digitalWrite(LED_BUILTIN, HIGH);
+  #endif
   pinMode(coinPin, INPUT_PULLUP);
   pinMode(billPin, INPUT_PULLUP);
 
@@ -401,6 +458,12 @@ void setup() {
   if (DEBUG) {
     Serial.println(F("LOG ready"));
     if (abnormalBoot) Serial.println(F("LOG abnormal restart detected (static/ESD?)"));
+    #if defined(ARDUINO_ARCH_ESP32)
+      // Reset cause: 1=power-on, 3=software, 5=int-wdt, 6=task-wdt, 7=other-wdt,
+      // 9=brownout, 11=USB, 12=JTAG (esp_reset_reason_t). Anything but 1 after a
+      // field session is worth a look (ESD/brownout suspected).
+      Serial.print(F("LOG reset reason: ")); Serial.println((int)esp_reset_reason());
+    #endif
   }
 }
 
