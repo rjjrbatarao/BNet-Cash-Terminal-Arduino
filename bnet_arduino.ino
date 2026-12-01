@@ -52,9 +52,10 @@
 // Works on any board with native USB keyboard support:
 //   Leonardo, Micro, Pro Micro (AVR), Pico (RP2040), ESP32-S2, ESP32-S3.
 // Check your board's logic level: Pico / ESP32-S2 / ESP32-S3 = 3.3V ONLY, Leonardo = 5V.
-// ESP32-S2/S3: pins 1-4 below are plain GPIOs (same numbers as the Pico wiring) and all
-// four support hardware interrupts. GPIO 19/20 are the USB D-/D+ pair - never wire them
-// to an acceptor. GPIO 26-32 are the SPI flash; avoid them too.
+// Pin map: Leonardo/Pico keep the original pins 1/2/3/4 (coin/inhibit/bill/billInhibit).
+// ESP32-S2/S3 use GPIO 4/5/6/7 instead - all safe, interrupt-capable GPIOs on both chips.
+// On ESP32 avoid GPIO 19/20 (USB D-/D+), 26-32 (SPI flash), 33-37 (octal PSRAM) and the
+// strapping pins 0/3/45/46 (GPIO3 is a strapping pin on the S3, so it is NOT used here).
 //
 // Leonardo only has external interrupts on pins 0,1,2,3,7. If billPin has none,
 // it is read by a 1 kHz timer poll instead (automatic, see below).
@@ -63,21 +64,35 @@
 // Serial commands (single chars, instant):
 //   L = lock    U = unlock    x = test anti-static alert    i = print diagnostics
 
-// ---- Coin acceptor: pin 1 (coinPin), pin 2 (inhibitPin) ----
-const int coinPin    = 1;
-const int inhibitPin = 2;
+// ---- Coin acceptor: coinPin + inhibitPin ----
+// Leonardo (AVR) / Pico (RP2040): original pins 1 & 2 - DO NOT CHANGE.
+// ESP32-S2/S3: GPIO 4 & 5 (safe on both: not strapping/USB/flash/PSRAM/UART).
+#if defined(ARDUINO_ARCH_ESP32)
+  const int coinPin    = 4;
+  const int inhibitPin = 5;
+#else
+  const int coinPin    = 1;
+  const int inhibitPin = 2;
+#endif
 const bool INHIBIT_ACTIVE_LOW = true;   // only used when COIN_USE_RELAY = false (direct wire to acceptor)
 
 // A relay module needs the pin DRIVEN (HIGH or LOW). A floating (INPUT) pin can never switch a relay.
-const bool COIN_USE_RELAY            = true;  // true = pin 2 goes to a relay module
+const bool COIN_USE_RELAY            = true;  // true = inhibitPin goes to a relay module
 const bool COIN_RELAY_ACTIVE_LOW     = false; // REVERSED: relay clicks ON when pin is HIGH
                                               // (true = relay clicks ON when pin is LOW)
 const bool COIN_RELAY_ON_WHEN_UNLOCKED = true; // true = 'U' turns relay ON, 'L' turns it OFF
                                                // false = reverse (relay ON while locked)
 
-// ---- Bill acceptor: pin 3 (billPin), pin 4 (billInhibitPin) ----
-const int billPin         = 3;
-const int billInhibitPin  = 4;
+// ---- Bill acceptor: billPin + billInhibitPin ----
+// Leonardo (AVR) / Pico (RP2040): original pins 3 & 4 - DO NOT CHANGE.
+// ESP32-S2/S3: GPIO 6 & 7 (safe on both; every ESP32 GPIO supports interrupts).
+#if defined(ARDUINO_ARCH_ESP32)
+  const int billPin         = 6;
+  const int billInhibitPin  = 7;
+#else
+  const int billPin         = 3;
+  const int billInhibitPin  = 4;
+#endif
 const bool BILL_INHIBIT_ACTIVE_LOW = true;   // only used when BILL_USE_RELAY = false (direct wire)
 
 const bool BILL_USE_RELAY              = true;  // true = billInhibitPin goes to a relay module

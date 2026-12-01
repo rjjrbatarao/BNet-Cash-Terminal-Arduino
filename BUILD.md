@@ -101,19 +101,21 @@ arduino-cli compile --fqbn esp32:esp32:esp32s3:USBMode=hwcdc,CDCOnBoot=cdc /tmp/
 
 ---
 
-## 4. Wiring (ESP32-S2 / S3)
+## 4. Wiring
 
-Same pin numbers as the Pico wiring — all four are plain GPIOs and interrupt-capable:
+Leonardo / Pico keep the **original pins**; ESP32-S2/S3 use safe GPIOs **4–7**:
 
-| Signal | GPIO | Notes |
-|---|---|---|
-| Coin pulse | **1** | acceptor pulse output (idle HIGH, pulse LOW) |
-| Coin inhibit / relay | **2** | drives the coin relay module |
-| Bill pulse | **3** | acceptor pulse output |
-| Bill inhibit / relay | **4** | drives the bill relay module |
+| Signal | Leonardo / Pico | ESP32-S2 / S3 | Notes |
+|---|---|---|---|
+| Coin pulse | **1** | **GPIO 4** | acceptor pulse output (idle HIGH, pulse LOW) |
+| Coin inhibit / relay | **2** | **GPIO 5** | drives the coin relay module |
+| Bill pulse | **3** | **GPIO 6** | acceptor pulse output |
+| Bill inhibit / relay | **4** | **GPIO 7** | drives the bill relay module |
 
-**Avoid on ESP32-S2/S3:** GPIO **19/20** (USB D−/D+), GPIO **26–32** (SPI flash),
-GPIO **0/45/46** (strapping). GPIO 1–4 are safe on both chips.
+**Why ESP32 uses 4–7:** GPIO 4/5/6/7 are safe on both S2 and S3 (not strapping, USB,
+flash, PSRAM, or UART pins) and all support interrupts. **Avoid on ESP32:** GPIO 19/20
+(USB D−/D+), 26–32 (SPI flash), 33–37 (octal PSRAM), and strapping pins 0/3/45/46 —
+note **GPIO3 is a strapping pin on the S3**, which is why the ESP32 map skips it.
 
 ---
 
@@ -133,11 +135,11 @@ Open the serial monitor at **115200 baud** (on the USB-CDC port when CDC On Boot
 2. `i` → coin/bill pins read HIGH (idle), counters at 0.
 3. `x` → PC receives `0` + Enter (keyboard path works).
 4. `U` then `L` → relays click; `LOG state: UNLOCKED` / `LOCKED`.
-5. Unlock, inject a valid coin pulse (≥10 ms LOW) on GPIO1 → after the 100 ms gap the
-   PC receives the denomination (1/5/10/20) + Enter.
-6. Inject a short spike (<10 ms) on GPIO1 → PC receives `0` + Enter (static alert).
-7. Inject valid bill pulses (20–200 ms LOW) on GPIO3 → PC receives the bill value in
-   steps of 10 (e.g. 50 → `10`,`10`,`10`,`10`,`10`).
+5. Unlock, inject a valid coin pulse (≥10 ms LOW) on the **coin pin** → after the 100 ms
+   gap the PC receives the denomination (1/5/10/20) + Enter.
+6. Inject a short spike (<10 ms) on the **coin pin** → PC receives `0` + Enter (static alert).
+7. Inject valid bill pulses (20–200 ms LOW) on the **bill pin** → PC receives the bill
+   value in steps of 10 (e.g. 50 → `10`,`10`,`10`,`10`,`10`).
 8. ESD / spark near the wiring → static alert, or an abnormal-restart alert on reboot
    (`LOG abnormal restart detected`).
 
